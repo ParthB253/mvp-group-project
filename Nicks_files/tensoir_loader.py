@@ -7,6 +7,10 @@ from PIL import Image
 import glob
 
 def get_split(data_dir, json_name):
+    """
+    Reads one split's json and returns its image path, camera-to-world matrices and horizontal field of view.
+    Json stores Blender cameras, gsplat expects OpenCV cameras so flip the y and z axis
+    """
     with open(os.path.join(data_dir, json_name)) as f:
         metadata = json.load(f)
 
@@ -28,6 +32,14 @@ def get_intrinsics(angle, W, H):
 
 
 def add_black_background(path, size = None):
+    """
+    Loads an RGBA image and places it on a black background to handle the transparent background
+    path: path to RGBA image
+    size: optional image
+    returns:
+        image: [H,W,3] float
+        alpha: [H,W,3] float
+    """
     img = imageio.imread(path)
     if size is not None:
         img = np.array(Image.fromarray(img).resize(size, Image.Resampling.BICUBIC))
@@ -39,6 +51,9 @@ def add_black_background(path, size = None):
 
 
 def check_alignment(cameratoworld):
+    """
+    Only used for debugging
+    """
     view = cameratoworld[:, :3, 2]
     cam_pos = cameratoworld[:, :3, 3]
     to_obj = -cam_pos
@@ -53,6 +68,10 @@ def check_alignment(cameratoworld):
 
 
 def get_rgba_images(path):
+    """
+    Finds the relit ground-truth images in a test folder.
+    Returns: dict {light_name: image_path}
+    """
     scene_to_image = {}
     rgbas = glob.glob(os.path.join(path, "rgba_*.png"))
     for img_path in rgbas:
@@ -62,7 +81,12 @@ def get_rgba_images(path):
         scene_to_image[filename] = img_path
     return scene_to_image
 
+
 def get_normals(path):
+    """
+    Loads the ground truth normal map of a test frame
+    Returns: [H,W,3] world-space unit normals
+    """
     normal_path = f"{path}/normal.png"
     normal_map = imageio.imread(normal_path)[:, :, :3]
     normals = ((normal_map / 255) * 2) - 1
@@ -71,6 +95,13 @@ def get_normals(path):
 
 
 class Parser:
+    """
+    Reads the camera information for every split with the same attributes as gsplat's COLMAP Parser
+    data_dir: dataset folder
+    factor: image downscale factor
+    normalize: unused
+    test_every: keeps every x frame of the val split
+    """
     def __init__(self, data_dir, factor = 1, normalize = False, test_every = 8):
         self.data_dir = data_dir
         self.factor = factor
@@ -97,7 +128,7 @@ class Parser:
         self.imsize_dict = {0: (self.w, self.h)}
         self.camtoworlds = self.splits["train"]["c2ws"]
 
-        #will not be used as TensoIR has no point cloud, but exists so Praser has same attributes as gsplat
+        #will not be used as TensoIR has no point cloud, but exists so Parser has same attributes as gsplat
         self.points = np.zeros((0,3))
         self.points_rgb = np.zeros((0,3), dtype=np.uint8)
 
@@ -106,7 +137,14 @@ class Parser:
 
 
 class Dataset:
-
+    """
+    Returns one view at a time in the format gsplat's trainer expects.
+    parser: A instance of the Parser class above
+    split: "train", "val" or "test"
+    patch_size, load_depths: unused match gsplat's Dataset arguments
+    load_ground truth: also loads albedo, normals and relit images
+    normal_prior_dir: folder of DSINE normal priors, only needed for the monocular normal loss extension
+    """
     def __init__(self, parser, split = "train", patch_size = None, load_depths = False, load_ground_truth = False,
                  normal_prior_dir = None):
         self.parser = parser
@@ -123,6 +161,17 @@ class Dataset:
 
 
     def __getitem__(self, idx):
+        """
+        Returns a dict for view idx:
+        camtowrld: [4,4] OpenCV camera-to-world matrix
+        K: [3,3] intrinsics
+        image: [H,W,3] on a black background
+        image_id: idx
+        albedo: [H,W,3]
+        normal: [H,W,3] world-space unit normals
+        rgba_images: dict {light_name: [H,W,3] image under that light}
+        prior_normal: [H,W,3] DSINE normal prior in world space
+        """
         size = None
         if self.parser.factor > 1:
             size = (self.parser.w, self.parser.h)
