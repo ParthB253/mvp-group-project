@@ -1,0 +1,154 @@
+import json
+import os
+import numpy as np
+import imageio.v2 as imageio
+import torch
+from PIL import Image
+import glob
+
+def get_split(data_dir, json_name):
+    with open(os.path.join(data_dir, json_name)) as f:
+        metadata = json.load(f)
+
+    paths = []
+    c2ws = []
+    for frame in metadata["frames"]:
+        paths.append(os.path.join(data_dir, frame["file_path"]) + ".png")
+        transform = np.array(frame["transform_matrix"])
+        transform[:3, 1:3] *= -1
+        c2ws.append(transform)
+
+    return paths, np.stack(c2ws), metadata["camera_angle_x"]
+
+
+def get_intrinsics(angle, W, H):
+    focal = (W/2)/np.tan(angle/2)
+    k_intrinsic = np.array([[focal, 0, W/2], [0, focal, H/2], [0, 0, 1]], dtype=np.float32)
+    return k_intrinsic
+
+
+def add_black_background(path, size = None):
+    img = imageio.imread(path)
+    if size is not None:
+        img = np.array(Image.fromarray(img).resize(size, Image.Resampling.BICUBIC))
+    img = img.astype(np.float32) /255.0
+    rgb = img[:,:,:3]
+    alpha = img[:,:,3:4]
+    out= rgb * alpha
+    return out * 255.0, alpha
+
+
+def check_alignment(cameratoworld):
+    view = cameratoworld[:, :3, 2]
+    cam_pos = cameratoworld[:, :3, 3]
+    to_obj = -cam_pos
+    to_obj = to_obj / np.linalg.norm(to_obj, axis=1, keepdims=True)
+    prod = (view * to_obj).sum(axis=1)
+    print(f"z-alignment {prod.min()}")
+    down = cameratoworld[:, :3, 1]
+    down  = down @ np.array([0,0,-1])
+    print(f"y-alignment {down.min()}")
+
+
+
+
+def get_rgba_images(path):
+    scene_to_image = {}
+    rgbas = glob.glob(os.path.join(path, "rgba_*.png"))
+    for img_path in rgbas:
+        filename = os.path.basename(img_path)
+        filename = os.path.splitext(filename)[0]
+        filename = filename.removeprefix("rgba_")
+        scene_to_image[filename] = img_path
+    return scene_to_image
+
+def get_normals(path):
+    normal_path = f"{path}/normal.png"
+    normal_map = imageio.imread(normal_path)[:, :, :3]
+    normals = ((normal_map / 255) * 2) - 1
+    normals = normals / (np.linalg.norm(normals, axis=2, keepdims=True)+1e-8)
+    return normals
+
+
+class Parser:
+    def __init__(self, data_dir, factor = 1, normalize = False, test_every = 8):
+        self.data_dir = data_dir
+        self.factor = factor
+
+        self.splits = {}
+        angle = None
+        for split in ["train", "val", "test"]:
+            name =  f"transforms_{split}.json"
+
+            path, c2ws, split_angle = get_split(data_dir, name)
+            if split == "val":
+                path = path[::test_every]
+                c2ws = c2ws[::test_every]
+            if split == "train":
+                angle = split_angle
+            self.splits[split] = {"path": path, "c2ws": c2ws}
+
+        h,w = imageio.imread(self.splits["train"]["path"][0]).shape[:2]
+        self.h = h//self.factor
+        self.w = w//self.factor
+        self.K = get_intrinsics(angle, self.w, self.h)
+        
+        self.Ks_dict = {0: self.K} #only one camera
+        self.imsize_dict = {0: (self.w, self.h)}
+        self.camtoworlds = self.splits["train"]["c2ws"]
+
+        #will not be used as TensoIR has no point cloud, but exists so Praser has same attributes as gsplat
+        self.points = np.zeros((0,3))
+        self.points_rgb = np.zeros((0,3), dtype=np.uint8)
+
+        cam_pos = self.splits["train"]["c2ws"][:, :3, 3]
+        self.scene_scale = float(np.max(np.linalg.norm(cam_pos - cam_pos.mean(axis=0), axis = 1)))
+
+
+class Dataset:
+
+    def __init__(self, parser, split = "train", patch_size = None, load_depths = False, load_ground_truth = False,
+                 normal_prior_dir = None):
+        self.parser = parser
+        self.split = split
+        self.patch_size = patch_size
+        self.load_depth = load_depths
+        self.paths = parser.splits[self.split]["path"]
+        self.c2ws = parser.splits[self.split]["c2ws"]
+        self.load_ground_truth = load_ground_truth
+        self.normal_prior_dir = normal_prior_dir
+
+    def __len__(self):
+        return len(self.paths)
+
+
+    def __getitem__(self, idx):
+        size = None
+        if self.parser.factor > 1:
+            size = (self.parser.w, self.parser.h)
+
+        img, alpha = add_black_background(self.paths[idx], size=size)
+
+        view_data = {
+            "camtoworld": torch.from_numpy(self.c2ws[idx]).float(),
+            "K": torch.from_numpy(self.parser.K).float(),
+            "image": torch.from_numpy(img).float(),
+            "image_id": idx,
+            "alpha": torch.from_numpy(alpha).float()
+        }
+
+        if self.load_ground_truth:
+            folder = os.path.dirname(self.paths[idx])
+            eval_items = {
+                "albedo": torch.from_numpy(add_black_background(folder + "/albedo.png")[0]),
+                "normal": torch.from_numpy(get_normals(folder)).float(),
+                "rgba_images": {lighting: torch.from_numpy(add_black_background(path)[0]) for (lighting, path) in get_rgba_images(folder).items()}
+            }
+            view_data.update(eval_items)
+        if self.normal_prior_dir:
+            prior_normal = {
+                "prior_normal": torch.load(f"{self.normal_prior_dir}/{idx}.pt")
+            }
+            view_data.update(prior_normal)
+
+        return view_data
