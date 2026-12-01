@@ -429,7 +429,7 @@ class Runner:
         to_camera = direction_normal > 0
         normals = torch.where(to_camera, -normals, normals)
         albedo = torch.sigmoid(self.splats["albedo"])
-        irradiance = sh_irradiance(self.M,normals)
+        irradiance = sh_irradiance(normals, self.M)
         colors = linear_to_srgb(albedo * irradiance)[None]
 
         assert self.cfg.antialiased is False, "Antialiased is not supported for 2DGS"
