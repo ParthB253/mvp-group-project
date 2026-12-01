@@ -33,6 +33,11 @@ def train_splats(splats, optimizers, train_dataset, device, max_steps=2_000, on_
         # Section 3 samples several known environments; Sections 1 and 2
         # retain exactly the same call with None or a single fixed SH tensor.
         current_lighting = lighting[data["env_map_name"][0]] if isinstance(lighting, Mapping) else lighting
+        current_lighting = (
+            lighting[data["env_map_name"]]
+            if isinstance(lighting, dict)
+            else lighting
+        )
         (
             renders,
             alphas,
