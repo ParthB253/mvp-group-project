@@ -57,6 +57,7 @@ def run_colmap(root, env_map_name):
 
     colmap_centers = []
     dataset_centers = []
+    registered_images = []
 
     for index, frame in enumerate(train_frames):
         image = reconstruction.find_image_with_name(f"{index:03d}.png")
@@ -64,6 +65,7 @@ def run_colmap(root, env_map_name):
             continue
 
         colmap_centers.append(np.asarray(image.projection_center()).reshape(3))
+        registered_images.append(image)
         dataset_centers.append(
             np.asarray(frame["transform_matrix"], dtype=np.float64)[:3, 3]
         )
@@ -79,6 +81,35 @@ def run_colmap(root, env_map_name):
 
     reconstruction.transform(sim3["tgt_from_src"])
 
+    # The robust alignment excludes incorrectly registered cameras, but their
+    # triangulated points remain in the reconstruction unless removed explicitly.
+    inliers = np.asarray(sim3["inlier_mask"], dtype=bool)
+    bad_image_ids = {image.image_id for image, ok in zip(registered_images, inliers) if not ok}
+    print(f"COLMAP alignment: {inliers.sum()}/{len(inliers)} camera inliers")
+    original_count = len(reconstruction.points3D)
+    bad_point_ids = [
+        point_id for point_id, point in reconstruction.points3D.items()
+        if any(element.image_id in bad_image_ids for element in point.track.elements)
+        or not np.isfinite(point.xyz).all()
+    ]
+    for point_id in bad_point_ids:
+        reconstruction.delete_point3D(point_id)
+
+    # Use a robust, scene-relative radius rather than a Lego-specific bound.
+    point_ids = list(reconstruction.points3D.keys())
+    if len(point_ids) < 4:
+        raise RuntimeError("Too few COLMAP points remain after track filtering.")
+    points = np.array([reconstruction.points3D[i].xyz for i in point_ids])
+    distances = np.linalg.norm(points - np.median(points, axis=0), axis=1)
+    radius_limit = 3.0 * np.quantile(distances, 0.90)
+    spatial_outliers = [i for i, d in zip(point_ids, distances) if d > radius_limit]
+    for point_id in spatial_outliers:
+        reconstruction.delete_point3D(point_id)
+    if len(reconstruction.points3D) < 4:
+        raise RuntimeError("Too few COLMAP points remain after spatial filtering.")
+    print(f"COLMAP points: {original_count} -> {len(reconstruction.points3D)} "
+          f"({len(bad_point_ids)} bad tracks, {len(spatial_outliers)} spatial outliers)")
+
     ply_path = sfm_dir / f"{root.name}_sparse.ply"
     reconstruction.export_PLY(str(ply_path))
 
@@ -92,6 +123,15 @@ def knn(x: torch.Tensor, K: int = 4) -> torch.Tensor:
     model = NearestNeighbors(n_neighbors=K, metric="euclidean").fit(x_np)
     distances, _ = model.kneighbors(x_np)
     return torch.from_numpy(distances).to(x)
+
+
+def initial_gaussian_scales(points: torch.Tensor, init_scale=1.0, max_scale_factor=5.0):
+    """Keep KNN initialization, but cap isolated points at five median scales."""
+    if len(points) < 4 or not torch.isfinite(points).all():
+        raise ValueError("At least four finite points are required for KNN initialization.")
+    distances = torch.sqrt((knn(points, 4)[:, 1:] ** 2).mean(dim=-1))
+    median = distances.median().clamp_min(1e-8)
+    return distances.clamp(min=1e-8, max=median * max_scale_factor) * init_scale
 
 
 C0 = 0.28209479177387814
@@ -112,8 +152,8 @@ def initialize_splats(sfm_points, sfm_rgbs, device, init_scale=1.0,
     rgbs = torch.from_numpy(sfm_rgbs / 255.0).float()
 
     N = points.shape[0]
-    dist_avg = torch.sqrt((knn(points, 4)[:, 1:] ** 2).mean(dim=-1))
-    scales = torch.log(dist_avg * init_scale).unsqueeze(-1).repeat(1, 3)
+    dist_avg = initial_gaussian_scales(points, init_scale)
+    scales = torch.log(dist_avg).unsqueeze(-1).repeat(1, 3)
     quats = torch.randn((N, 4))
     opacities = torch.logit(torch.full((N,), init_opacity))
     colors = torch.zeros(N, 9, 3)
