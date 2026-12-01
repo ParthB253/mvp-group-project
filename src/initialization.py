@@ -106,7 +106,7 @@ def sh0_to_rgb(sh0: torch.Tensor) -> torch.Tensor:
 
 
 def initialize_splats(sfm_points, sfm_rgbs, device, init_scale=1.0,
-                      scene_scale=1.0, init_opacity=0.1):
+                      scene_scale=1.0, init_opacity=0.1, mode="appearance"):
     """Initialize Gaussian parameters and optimizers from COLMAP points."""
     points = torch.from_numpy(sfm_points).float()
     rgbs = torch.from_numpy(sfm_rgbs / 255.0).float()
@@ -125,9 +125,17 @@ def initialize_splats(sfm_points, sfm_rgbs, device, init_scale=1.0,
         ("scales", torch.nn.Parameter(scales), 5e-3),
         ("quats", torch.nn.Parameter(quats), 5e-4),
         ("opacities", torch.nn.Parameter(opacities), 5e-2),
-        ("sh0", torch.nn.Parameter(colors[:, :1, :]), 2.5e-3),
-        ("shN", torch.nn.Parameter(colors[:, 1:, :]), 2.5e-3 / 20),
     ]
+    if mode == "appearance":
+        params.extend([
+            ("sh0", torch.nn.Parameter(colors[:, :1, :]), 2.5e-3),
+            ("shN", torch.nn.Parameter(colors[:, 1:, :]), 2.5e-3 / 20),
+        ])
+    elif mode == "diffuse":
+        # Same albedo initialization as simple_trainer_relight.py.
+        params.append(("albedo", torch.nn.Parameter(torch.logit(rgbs.clamp(0.01, 0.99))), 2.5e-3))
+    else:
+        raise ValueError(f"Unknown splat mode: {mode}")
 
     splats = torch.nn.ParameterDict({name: value for name, value, _ in params}).to(device)
     optimizers: dict[str, torch.optim.Optimizer] = {

@@ -56,13 +56,15 @@ def get_rgba_images(path):
     return scene_to_image
 
 
-def get_normals(path):
+def get_normals(path, size=None):
     """
     Loads the ground truth normal map of a test frame
     Returns: [H,W,3] world-space unit normals
     """
     normal_path = f"{path}/normal.png"
     normal_map = imageio.imread(normal_path)[:, :, :3]
+    if size is not None:
+        normal_map = np.array(Image.fromarray(normal_map).resize(size, Image.Resampling.BICUBIC))
     normals = ((normal_map / 255) * 2) - 1
     normals = normals / (np.linalg.norm(normals, axis=2, keepdims=True)+1e-8)
     return normals
@@ -146,7 +148,7 @@ class Dataset:
     normal_prior_dir: folder of DSINE normal priors, only needed for the monocular normal loss extension
     """
     def __init__(self, parser, split = "train", patch_size = None, load_depths = False, load_ground_truth = False,
-                 normal_prior_dir = None):
+                 normal_prior_dir = None, load_normals = False, env_map_name = None):
         self.parser = parser
         self.split = split
         self.patch_size = patch_size
@@ -155,6 +157,8 @@ class Dataset:
         self.c2ws = parser.splits[self.split]["c2ws"]
         self.load_ground_truth = load_ground_truth
         self.normal_prior_dir = normal_prior_dir
+        self.load_normals = load_normals
+        self.env_map_name = env_map_name
 
     def __len__(self):
         return len(self.paths)
@@ -176,7 +180,10 @@ class Dataset:
         if self.parser.factor > 1:
             size = (self.parser.w, self.parser.h)
 
-        img, alpha = add_black_background(self.paths[idx], size=size)
+        image_path = self.paths[idx]
+        if self.env_map_name is not None:
+            image_path = os.path.join(os.path.dirname(image_path), f"rgba_{self.env_map_name}.png")
+        img, alpha = add_black_background(image_path, size=size)
 
         view_data = {
             "camtoworld": torch.from_numpy(self.c2ws[idx]).float(),
@@ -185,6 +192,10 @@ class Dataset:
             "image_id": idx,
             "alpha": torch.from_numpy(alpha).float()
         }
+
+        if self.load_normals and not self.load_ground_truth:
+            folder = os.path.dirname(self.paths[idx])
+            view_data["normal"] = torch.from_numpy(get_normals(folder, size=size)).float()
 
         if self.load_ground_truth:
             folder = os.path.dirname(self.paths[idx])
