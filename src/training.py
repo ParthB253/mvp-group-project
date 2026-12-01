@@ -1,6 +1,7 @@
 """Training loop for the conventional 2D Gaussian scene."""
 
 import torch
+from collections.abc import Mapping
 from gsplat import DefaultStrategy
 from tqdm.auto import trange
 
@@ -29,6 +30,9 @@ def train_splats(splats, optimizers, train_dataset, device, max_steps=2_000, on_
         target_alpha = data["alpha"].to(device)
         target_normals = data["normal"].to(device)
         height, width = target_rgb.shape[1:3]
+        # Section 3 samples several known environments; Sections 1 and 2
+        # retain exactly the same call with None or a single fixed SH tensor.
+        current_lighting = lighting[data["env_map_name"][0]] if isinstance(lighting, Mapping) else lighting
         (
             renders,
             alphas,
@@ -37,7 +41,7 @@ def train_splats(splats, optimizers, train_dataset, device, max_steps=2_000, on_
             render_distort,
             render_median,
             info,
-        ) = render_splats(splats, viewmats, Ks, width, height, lighting=lighting)
+        ) = render_splats(splats, viewmats, Ks, width, height, lighting=current_lighting)
 
         strategy.step_pre_backward(splats, optimizers, strategy_state, step, info)
 

@@ -11,6 +11,14 @@ def render_splats(splats, viewmats, Ks, width, height, lighting=None, albedo_onl
         albedo = splats["albedo"].sigmoid()
         if albedo_only:
             colors = albedo.unsqueeze(0).expand(len(viewmats), -1, -1)
+        elif "radiance_transfers" in splats:
+            if lighting is None:
+                raise ValueError("Transfer splats require environment lighting.")
+            # From shadow_splat.ipynb: replace analytical irradiance with learned transfer.
+            # Both stages use the Task 1 SH convention and sRGB conversion.
+            irradiance = torch.sum(splats["radiance_transfers"].unsqueeze(-1) * lighting, dim=1)
+            colors = linear_to_srgb(albedo * irradiance.clamp_min(0))
+            colors = colors.unsqueeze(0).expand(len(viewmats), -1, -1)
         else:
             if lighting is None:
                 raise ValueError("Diffuse splats require environment lighting.")

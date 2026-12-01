@@ -148,7 +148,8 @@ class Dataset:
     normal_prior_dir: folder of DSINE normal priors, only needed for the monocular normal loss extension
     """
     def __init__(self, parser, split = "train", patch_size = None, load_depths = False, load_ground_truth = False,
-                 normal_prior_dir = None, load_normals = False, env_map_name = None):
+                 normal_prior_dir = None, load_normals = False, env_map_name = None,
+                 return_env_map = False):
         self.parser = parser
         self.split = split
         self.patch_size = patch_size
@@ -159,6 +160,7 @@ class Dataset:
         self.normal_prior_dir = normal_prior_dir
         self.load_normals = load_normals
         self.env_map_name = env_map_name
+        self.return_env_map = return_env_map
 
     def __len__(self):
         return len(self.paths)
@@ -192,6 +194,8 @@ class Dataset:
             "image_id": idx,
             "alpha": torch.from_numpy(alpha).float()
         }
+        if self.return_env_map:
+            view_data["env_map_name"] = self.env_map_name
 
         if self.load_normals and not self.load_ground_truth:
             folder = os.path.dirname(self.paths[idx])
