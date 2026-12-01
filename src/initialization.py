@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 import pycolmap
+import torch
+from sklearn.neighbors import NearestNeighbors
 
 
 def run_colmap(root, env_map_name):
@@ -83,3 +85,56 @@ def run_colmap(root, env_map_name):
     sfm_points = np.array([point.xyz for point in reconstruction.points3D.values()])
     sfm_rgbs = np.array([point.color for point in reconstruction.points3D.values()])
     return sfm_points, sfm_rgbs
+
+
+def knn(x: torch.Tensor, K: int = 4) -> torch.Tensor:
+    x_np = x.cpu().numpy()
+    model = NearestNeighbors(n_neighbors=K, metric="euclidean").fit(x_np)
+    distances, _ = model.kneighbors(x_np)
+    return torch.from_numpy(distances).to(x)
+
+
+C0 = 0.28209479177387814
+
+
+def rgb_to_sh(rgb: torch.Tensor) -> torch.Tensor:
+    return (rgb - 0.5) / C0
+
+
+def sh0_to_rgb(sh0: torch.Tensor) -> torch.Tensor:
+    return sh0 * C0 + 0.5
+
+
+def initialize_splats(sfm_points, sfm_rgbs, device, init_scale=1.0,
+                      scene_scale=1.0, init_opacity=0.1):
+    """Initialize Gaussian parameters and optimizers from COLMAP points."""
+    points = torch.from_numpy(sfm_points).float()
+    rgbs = torch.from_numpy(sfm_rgbs / 255.0).float()
+
+    N = points.shape[0]
+    dist_avg = torch.sqrt((knn(points, 4)[:, 1:] ** 2).mean(dim=-1))
+    scales = torch.log(dist_avg * init_scale).unsqueeze(-1).repeat(1, 3)
+    quats = torch.randn((N, 4))
+    opacities = torch.logit(torch.full((N,), init_opacity))
+    colors = torch.zeros(N, 9, 3)
+    colors[:, 0, :] = rgb_to_sh(rgbs)
+
+    params = [
+        # name, value, lr
+        ("means", torch.nn.Parameter(points), 1.6e-4 * scene_scale),
+        ("scales", torch.nn.Parameter(scales), 5e-3),
+        ("quats", torch.nn.Parameter(quats), 5e-4),
+        ("opacities", torch.nn.Parameter(opacities), 5e-2),
+        ("sh0", torch.nn.Parameter(colors[:, :1, :]), 2.5e-3),
+        ("shN", torch.nn.Parameter(colors[:, 1:, :]), 2.5e-3 / 20),
+    ]
+
+    splats = torch.nn.ParameterDict({name: value for name, value, _ in params}).to(device)
+    optimizers: dict[str, torch.optim.Optimizer] = {
+        name: torch.optim.Adam(
+            [{"params": splats[name], "lr": lr}],
+            eps=1e-15,
+        )
+        for name, _, lr in params
+    }
+    return splats, optimizers
