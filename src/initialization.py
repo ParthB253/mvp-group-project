@@ -72,9 +72,18 @@ def run_colmap(root, env_map_name):
 
     if len(colmap_centers) < 3:
         raise RuntimeError("At least three registered images are needed for alignment.")
+    dataset_centers = np.asarray(dataset_centers)
+    camera_radius = np.median(np.linalg.norm(
+        dataset_centers - np.median(dataset_centers, axis=0), axis=1
+    ))
+    # The default 4-unit tolerance can accept a badly misaligned scene.
+    alignment_options = pycolmap.RANSACOptions(
+        max_error=0.01 * camera_radius, random_seed=42
+    )
     sim3 = pycolmap.estimate_sim3d_robust(
         np.asarray(colmap_centers),
-        np.asarray(dataset_centers),
+        dataset_centers,
+        alignment_options,
     )
     if sim3 is None:
         raise RuntimeError("Could not align the COLMAP reconstruction to the dataset.")
