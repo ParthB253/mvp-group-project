@@ -9,11 +9,18 @@ from .rendering import render_splats
 
 
 def train_splats(splats, optimizers, train_dataset, device, max_steps=2_000, on_render=None, lighting=None,
-                 *, depth_normal_start=None, normal_lambda=0.05, lighting_optimizer=None):
-    """Use depth-normal consistency when scheduled, or the original GT normal loss otherwise."""
-    strategy = DefaultStrategy(key_for_gradient="gradient_2dgs")
-    strategy.check_sanity(splats, optimizers)
-    strategy_state = strategy.initialize_state()
+                 *, depth_normal_start=None, normal_lambda=0.05, lighting_optimizer=None,
+                 train_geometry=True):
+    """Train splats, or fit only their appearance when geometry is frozen."""
+    if train_geometry:
+        strategy = DefaultStrategy(key_for_gradient="gradient_2dgs")
+        strategy.check_sanity(splats, optimizers)
+        strategy_state = strategy.initialize_state()
+    else:
+        # Densification and opacity resets would change the inherited geometry.
+        for name in ("means", "scales", "quats", "opacities"):
+            if splats[name].requires_grad or name in optimizers:
+                raise ValueError(f"{name} must be frozen for appearance-only training.")
 
     train_loader = torch.utils.data.DataLoader(train_dataset, batch_size=1, shuffle=True)
     train_loader_iter = iter(train_loader)
@@ -30,10 +37,9 @@ def train_splats(splats, optimizers, train_dataset, device, max_steps=2_000, on_
         target_rgb = data["image"].to(device) / 255.0
         target_alpha = data["alpha"].to(device)
         height, width = target_rgb.shape[1:3]
-        # Section 3 samples several known environments; Sections 1 and 2
-        # retain exactly the same call with None or a single fixed SH tensor.
+        # Section 3 samples known environments; Section 2 learns one shared light.
         current_lighting = lighting[data["env_map_name"][0]] if isinstance(lighting, Mapping) else lighting
-        use_depth_normals = depth_normal_start is not None and step >= depth_normal_start
+        use_depth_normals = train_geometry and depth_normal_start is not None and step >= depth_normal_start
         (
             renders,
             alphas,
@@ -46,17 +52,20 @@ def train_splats(splats, optimizers, train_dataset, device, max_steps=2_000, on_
                           render_mode="RGB+D" if use_depth_normals else "RGB")
         renders = renders[..., :3]
 
-        strategy.step_pre_backward(splats, optimizers, strategy_state, step, info)
+        if train_geometry:
+            strategy.step_pre_backward(splats, optimizers, strategy_state, step, info)
 
         rgb_loss = torch.nn.functional.l1_loss(renders, target_rgb)
-        alpha_loss = torch.nn.functional.l1_loss(alphas, target_alpha)
-        loss = rgb_loss + 0.5 * alpha_loss
+        loss = rgb_loss
+        if train_geometry:
+            alpha_loss = torch.nn.functional.l1_loss(alphas, target_alpha)
+            loss = loss + 0.5 * alpha_loss
         if use_depth_normals:
             # Depth-normal consistency from simple_trainer_relight.Runner.train.
             normals_from_depth = normals_from_depth * alphas.detach()
             normal_error = 1 - (normals * normals_from_depth).sum(dim=-1)
             loss += normal_lambda * normal_error.mean()
-        elif depth_normal_start is None:
+        elif train_geometry and depth_normal_start is None:
             target_normals = data["normal"].to(device)
             normal_similarity = torch.sum(
                 torch.nn.functional.normalize(normals, dim=-1) * target_normals, dim=-1
@@ -65,7 +74,8 @@ def train_splats(splats, optimizers, train_dataset, device, max_steps=2_000, on_
             loss += 0.5 * normal_loss
         loss.backward()
 
-        strategy.step_post_backward(splats, optimizers, strategy_state, step, info)
+        if train_geometry:
+            strategy.step_post_backward(splats, optimizers, strategy_state, step, info)
 
         for optimizer in optimizers.values():
             optimizer.step()

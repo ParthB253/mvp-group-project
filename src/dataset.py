@@ -56,6 +56,16 @@ def get_rgba_images(path):
     return scene_to_image
 
 
+def common_env_maps(parser, env_map_dir):
+    """Find HDRs with matching RGB targets for every training and test view."""
+    names = {os.path.splitext(name)[0] for name in os.listdir(env_map_dir)
+             if name.endswith(".hdr")}
+    for split in ("train", "test"):
+        for path in parser.splits[split]["path"]:
+            names.intersection_update(get_rgba_images(os.path.dirname(path)))
+    return sorted(names)
+
+
 def get_normals(path, size=None):
     """
     Loads the ground truth normal map of a test frame

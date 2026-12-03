@@ -24,8 +24,8 @@ class SphericalHarmonics:
         h,w = envmap.shape[:2]
 
         # Compute the grid of theta, phi values
-        theta = (torch.linspace(0, np.pi, h, device='cuda')).repeat(w, 1).t()
-        phi = (torch.linspace(3*np.pi, np.pi, w, device='cuda')).repeat(h,1)
+        theta = (torch.linspace(0, np.pi, h, device=envmap.device)).repeat(w, 1).t()
+        phi = (torch.linspace(3*np.pi, np.pi, w, device=envmap.device)).repeat(h,1)
 
         # Compute the value of sin(theta) once
         sin_theta = torch.sin(theta)
@@ -108,7 +108,7 @@ def read_hdr(path):
     return rgb
 
 
-def envmap_to_sh(path):
+def envmap_to_sh(path, device="cuda"):
     env_map = read_hdr(path)
-    sh = SphericalHarmonics(torch.tensor(env_map).cuda())
+    sh = SphericalHarmonics(torch.tensor(env_map, device=device))
     return sh.L/math.pi
