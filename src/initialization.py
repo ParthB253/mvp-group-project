@@ -163,7 +163,7 @@ def initialize_splats(sfm_points, sfm_rgbs, device, init_scale=1.0,
         # name, value, lr
         ("means", torch.nn.Parameter(points), 1.6e-4 * scene_scale),
         ("scales", torch.nn.Parameter(scales), 5e-3),
-        ("quats", torch.nn.Parameter(quats), 5e-4),
+        ("quats", torch.nn.Parameter(quats), 1e-3),  # simple_trainer_relight.py
         ("opacities", torch.nn.Parameter(opacities), 5e-2),
     ]
     if mode == "appearance":

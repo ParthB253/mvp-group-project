@@ -1,15 +1,18 @@
 """Rasterization of the Gaussian scene."""
 
 import torch
+import math
 from gsplat import rasterization_2dgs
 from sh_lighting import sh_irradiance, quaternions_to_normal, linear_to_srgb
 
 
 def render_splats(splats, viewmats, Ks, width, height, lighting=None, albedo_only=False,
-                  render_mode="RGB"):
+                  render_mode="RGB", sh_degree=None, distloss=False, scale_albedo=None):
     """Rasterize splats, returning gsplat's images and auxiliary outputs."""
     if "albedo" in splats:
         albedo = splats["albedo"].sigmoid()
+        if scale_albedo is not None:
+            albedo = albedo * scale_albedo
         if albedo_only:
             colors = albedo.unsqueeze(0).expand(len(viewmats), -1, -1)
         elif "radiance_transfers" in splats:
@@ -34,11 +37,13 @@ def render_splats(splats, viewmats, Ks, width, height, lighting=None, albedo_onl
         sh_degree = None
     else:
         colors = torch.cat([splats["sh0"], splats["shN"]], dim=1)
-        sh_degree = 2
+        if sh_degree is None:
+            sh_degree = math.isqrt(colors.shape[1]) - 1
     return rasterization_2dgs(
         splats["means"], splats["quats"], splats["scales"].exp(), splats["opacities"].sigmoid(),
         colors, viewmats, Ks, width, height,
         sh_degree=sh_degree,
         render_mode=render_mode,
+        distloss=distloss,
         backgrounds=splats["means"].new_zeros((len(viewmats), 3)),
     )

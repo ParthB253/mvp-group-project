@@ -48,7 +48,7 @@ class ShadowTrainingTests(unittest.TestCase):
                 torch.testing.assert_close(diffuse_rgb, shadow_rgb)
 
             training.train_splats(shadow, optimizers, samples, "cpu", max_steps=2,
-                                  lighting=lighting, train_geometry=False)
+                                  lighting=lighting, train_geometry=False, ssim_lambda=0)
 
         for name in ("means", "scales", "quats", "opacities"):
             self.assertFalse(shadow[name].requires_grad)
