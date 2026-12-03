@@ -5,7 +5,8 @@ from gsplat import rasterization_2dgs
 from sh_lighting import sh_irradiance, quaternions_to_normal, linear_to_srgb
 
 
-def render_splats(splats, viewmats, Ks, width, height, lighting=None, albedo_only=False):
+def render_splats(splats, viewmats, Ks, width, height, lighting=None, albedo_only=False,
+                  render_mode="RGB"):
     """Rasterize splats, returning gsplat's images and auxiliary outputs."""
     if "albedo" in splats:
         albedo = splats["albedo"].sigmoid()
@@ -38,5 +39,6 @@ def render_splats(splats, viewmats, Ks, width, height, lighting=None, albedo_onl
         splats["means"], splats["quats"], splats["scales"].exp(), splats["opacities"].sigmoid(),
         colors, viewmats, Ks, width, height,
         sh_degree=sh_degree,
+        render_mode=render_mode,
         backgrounds=splats["means"].new_zeros((len(viewmats), 3)),
     )
